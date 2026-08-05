@@ -5,7 +5,7 @@ const ACTIVE_STATUS_KEYS = new Set(['active', 'approved', 'enabled', 'verified',
 
 const tableColumnCache = new Map<string, { expiresAt: number; columns: Set<string> }>();
 
-type TableName = 'agent' | 'user' | 'customer' | 'referral';
+type TableName = 'user' | 'customer' | 'referral';
 const REGISTRATION_URL = 'https://calculator.atap.solar/agent/registration';
 
 export type AuthErrorPayload = {
@@ -54,7 +54,6 @@ type EmployeeAuthFailure = {
 type EmployeeAuthSuccess = {
   ok: true;
   user: Record<string, any>;
-  agent: Record<string, any>;
   localPhone: string;
   statusLabel: string | null;
 };
@@ -235,38 +234,6 @@ const buildMissingPhonePayload = (localPhone: string): EmployeeAuthFailure => ({
   }
 });
 
-const buildUnlinkedAccountPayload = (localPhone: string): EmployeeAuthFailure => ({
-  ok: false,
-  status: 403,
-  localPhone,
-  payload: {
-    error: 'A contact record exists, but login is not ready yet.',
-    code: 'ACCOUNT_NOT_LINKED',
-    title: 'Mobile Found, Login Not Ready',
-    detail: 'We found this mobile number in the contact database, but no user login is linked to it yet.',
-    hint: 'Ask an admin to link this mobile number to a user account before requesting another OTP.',
-    maskedMobile: maskMobileNumber(localPhone),
-    registrationOverview: buildRegistrationOverview({
-      source: 'mobile',
-      lookupLabel: 'Mobile Number',
-      lookupValue: localPhone,
-      applicationReceived: {
-        status: 'FOUND',
-        detail: 'This mobile number exists in the database.'
-      },
-      registeredMobiles: [maskMobileNumber(localPhone)].filter(Boolean),
-      registrationStatus: {
-        status: 'LOGIN NOT READY',
-        detail: 'Application is received, but the user login has not been linked by admin yet.'
-      },
-      accountActivated: {
-        status: 'NO',
-        detail: 'Account is not activated until the user login is linked and approved.'
-      }
-    })
-  }
-});
-
 const buildBlockedStatusPayload = (localPhone: string, statusLabel: string): EmployeeAuthFailure => {
   const statusKey = normalizeStatusKey(statusLabel);
   let title = `Account Found, Status ${statusLabel}`;
@@ -329,15 +296,7 @@ const buildBlockedStatusPayload = (localPhone: string, statusLabel: string): Emp
 
 export const analyzeEmployeeAuthAttempt = async (cleanPhone: string): Promise<EmployeeAuthAnalysis> => {
   const { localPhone, exactCandidates, digitCandidates } = buildPhoneCandidates(cleanPhone);
-  const agentColumns = await getTableColumns('agent');
   const userColumns = await getTableColumns('user');
-
-  const agentStatusColumn = pickFirstColumn(agentColumns, [
-    'status',
-    'account_status',
-    'user_status',
-    'employment_status'
-  ]);
 
   const userStatusColumn = pickFirstColumn(userColumns, [
     'status',
@@ -346,27 +305,7 @@ export const analyzeEmployeeAuthAttempt = async (cleanPhone: string): Promise<Em
     'employment_status'
   ]);
 
-  const agentSelect = ['a.bubble_id', 'a.name', 'a.contact'];
-  if (agentStatusColumn) {
-    agentSelect.push(`a.${quoteIdentifier(agentStatusColumn)} AS agent_status`);
-  }
-
-  const agentResult = await query(
-    `SELECT ${agentSelect.join(', ')}
-     FROM agent a
-     WHERE a.contact = ANY($1::text[])
-        OR regexp_replace(coalesce(a.contact, ''), '\\D', '', 'g') = ANY($2::text[])
-     ORDER BY a.bubble_id ASC
-     LIMIT 5`,
-    [exactCandidates, digitCandidates]
-  );
-
-  if (agentResult.rows.length === 0) {
-    return buildMissingPhonePayload(localPhone);
-  }
-
-  const agentIds = agentResult.rows.map((row: Record<string, any>) => String(row.bubble_id));
-  const userSelect = ['u.id', 'u.linked_agent_profile', 'u.access_level'];
+  const userSelect = ['u.id', 'u.name', 'u.contact', 'u.access_level'];
   if (userStatusColumn) {
     userSelect.push(`u.${quoteIdentifier(userStatusColumn)} AS user_status`);
   }
@@ -374,36 +313,19 @@ export const analyzeEmployeeAuthAttempt = async (cleanPhone: string): Promise<Em
   const userResult = await query(
     `SELECT ${userSelect.join(', ')}
      FROM "user" u
-     WHERE u.linked_agent_profile::text = ANY($1::text[])
-     ORDER BY u.id ASC`,
-    [agentIds]
+     WHERE u.contact = ANY($1::text[])
+        OR regexp_replace(coalesce(u.contact, ''), '\\D', '', 'g') = ANY($2::text[])
+     ORDER BY u.id ASC
+     LIMIT 5`,
+    [exactCandidates, digitCandidates]
   );
 
-  let matchedAgent = agentResult.rows[0] as Record<string, any>;
-  let matchedUser =
-    userResult.rows.find(
-      (row: Record<string, any>) => String(row.linked_agent_profile) === String(matchedAgent.bubble_id)
-    ) || null;
-
-  if (!matchedUser) {
-    for (const agent of agentResult.rows as Record<string, any>[]) {
-      const linkedUser = userResult.rows.find(
-        (row: Record<string, any>) => String(row.linked_agent_profile) === String(agent.bubble_id)
-      );
-
-      if (linkedUser) {
-        matchedAgent = agent;
-        matchedUser = linkedUser as Record<string, any>;
-        break;
-      }
-    }
+  if (userResult.rows.length === 0) {
+    return buildMissingPhonePayload(localPhone);
   }
 
-  if (!matchedUser) {
-    return buildUnlinkedAccountPayload(localPhone);
-  }
-
-  const statusLabel = normalizeStatusLabel(matchedUser.user_status ?? matchedAgent.agent_status);
+  const matchedUser = userResult.rows[0] as Record<string, any>;
+  const statusLabel = normalizeStatusLabel(matchedUser.user_status);
   const statusKey = normalizeStatusKey(statusLabel);
 
   if (statusKey && !ACTIVE_STATUS_KEYS.has(statusKey)) {
@@ -413,7 +335,6 @@ export const analyzeEmployeeAuthAttempt = async (cleanPhone: string): Promise<Em
   return {
     ok: true,
     user: matchedUser,
-    agent: matchedAgent,
     localPhone,
     statusLabel
   };
@@ -449,8 +370,7 @@ export const lookupRegisteredMobilesByEmail = async (email: string): Promise<Ema
     };
   }
 
-  const [agentColumns, userColumns, customerColumns, referralColumns] = await Promise.all([
-    getTableColumns('agent'),
+  const [userColumns, customerColumns, referralColumns] = await Promise.all([
     getTableColumns('user'),
     getTableColumns('customer'),
     getTableColumns('referral')
@@ -467,42 +387,16 @@ export const lookupRegisteredMobilesByEmail = async (email: string): Promise<Ema
     'login_email'
   ];
 
-  const agentEmailColumns = pickColumns(agentColumns, emailCandidates);
-  if (agentColumns.has('contact') && agentEmailColumns.length > 0) {
-    const conditions = agentEmailColumns
-      .map((column) => `lower(trim(coalesce(a.${quoteIdentifier(column)}, ''))) = $1`)
-      .join(' OR ');
-
-    queryParts.push(
-      `SELECT a.contact AS phone_number,
-              ${agentColumns.has('status') ? "a.status" : "NULL"} AS account_status
-       FROM agent a
-       WHERE ${conditions}`
-    );
-  }
-
   const userEmailColumns = pickColumns(userColumns, emailCandidates);
-  if (
-    userColumns.has('linked_agent_profile') &&
-    agentColumns.has('bubble_id') &&
-    agentColumns.has('contact') &&
-    userEmailColumns.length > 0
-  ) {
+  if (userColumns.has('contact') && userEmailColumns.length > 0) {
     const conditions = userEmailColumns
       .map((column) => `lower(trim(coalesce(u.${quoteIdentifier(column)}, ''))) = $1`)
       .join(' OR ');
 
     queryParts.push(
-      `SELECT a.contact AS phone_number,
-              ${
-                userColumns.has('status')
-                  ? 'u.status'
-                  : agentColumns.has('status')
-                    ? 'a.status'
-                    : 'NULL'
-              } AS account_status
+      `SELECT u.contact AS phone_number,
+              ${userColumns.has('status') ? 'u.status' : 'NULL'} AS account_status
        FROM "user" u
-       JOIN agent a ON a.bubble_id::text = u.linked_agent_profile::text
        WHERE ${conditions}`
     );
   }

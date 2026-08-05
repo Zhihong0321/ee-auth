@@ -79,31 +79,30 @@ DATABASE SCHEMA
 
 The service uses a shared PostgreSQL database with the following tables:
 
-1. USER TABLE ("user")
+1. USER TABLE ("user") - the single source of truth for identity
    - id: SERIAL PRIMARY KEY
-   - linked_agent_profile: INTEGER (foreign key to agent.bubble_id)
+   - name: TEXT
+   - contact: TEXT (phone number, format: 0123456789)
+   - email: TEXT
    - access_level: TEXT[] (array, can include 'admin', 'superadmin', etc.)
    - created_at: TIMESTAMP
    - updated_at: TIMESTAMP
-
-2. AGENT TABLE (agent)
-   - bubble_id: INTEGER (unique identifier)
-   - name: TEXT
-   - contact: TEXT (phone number, format: 0123456789)
    - ... (other fields not directly used by auth service)
 
-3. AUTH_HUB_OTPS TABLE
+   The legacy "agent" table is retired. Do not join to it or read from it.
+
+2. AUTH_HUB_OTPS TABLE
    - phone_number: VARCHAR(20) PRIMARY KEY
    - code: VARCHAR(6) NOT NULL (6-digit OTP)
    - expires_at: TIMESTAMP NOT NULL (NOW() + 5 minutes)
 
-4. AUTH_HUB_CORS_ORIGINS TABLE
+3. AUTH_HUB_CORS_ORIGINS TABLE
    - origin: TEXT PRIMARY KEY (e.g., "https://calculator.atap.solar")
    - created_at: TIMESTAMP DEFAULT NOW()
 
-Important: User lookup is done by joining "user" and "agent" tables:
-- Agent.contact stores phone number in local format (0123456789)
-- User.linked_agent_profile = Agent.bubble_id
+Important: User lookup is done against the "user" table only. The "agent" table is
+retired and must not be referenced:
+- User.contact stores phone number in local format (0123456789)
 - This ensures strict "invite-only" authentication
 
 ================================================================================
@@ -152,7 +151,7 @@ Flow:
 1. Sanitize input: Remove all non-digit characters
 2. Convert to local format: Ensures phone number starts with '0'
 3. Check user exists:
-   - Query: SELECT u.id, a.name FROM "user" u JOIN agent a ON u.linked_agent_profile = a.bubble_id WHERE a.contact = $1
+   - Query: SELECT u.id, u.name FROM "user" u WHERE u.contact = $1
    - If no user found: Return 403 Forbidden ("Access Denied: Number not registered")
    - This is the "invite-only" security gate
 4. Generate OTP: 6-digit random number (100000-999999)
@@ -181,7 +180,7 @@ Flow:
    - Query: SELECT * FROM auth_hub_otps WHERE phone_number = $1 AND code = $2 AND expires_at > NOW()
    - If not found or expired: Return 400 Bad Request ("Invalid or expired OTP")
 3. Fetch user details:
-   - Query: SELECT u.id, u.access_level, a.name, a.contact FROM "user" u JOIN agent a ON u.linked_agent_profile = a.bubble_id WHERE a.contact = $1
+   - Query: SELECT u.id, u.access_level, u.name, u.contact FROM "user" u WHERE u.contact = $1
    - Check access_level array for 'admin' or 'superadmin' to determine isAdmin flag
 4. Generate JWT:
    - Payload: { userId: user.id, phone: localPhone, role: 'user', isAdmin: boolean, name: user.name }
@@ -407,7 +406,7 @@ Helper Functions (authController.ts):
    - Otherwise: Prepends '0' (123456789 -> 0123456789)
 
 Storage & Usage:
-- Database (agent.contact): Local format (0123456789)
+- Database ("user".contact): Local format (0123456789)
 - WhatsApp API: International format (60123456789)
 - OTP Storage: Sanitized format (60123456789 or 0123456789)
 
@@ -442,7 +441,7 @@ SECURITY CONSIDERATIONS
 ================================================================================
 
 1. INVITE-ONLY SYSTEM
-   - Users can only authenticate if phone number exists in agent table
+   - Users can only authenticate if phone number exists in the "user" table
    - 403 Forbidden for unregistered numbers
    - This prevents public registration
 
@@ -797,7 +796,7 @@ src/controllers/authController.ts
   Line 15-24: toLocalFormat() helper
   Line 26-90: sendOtp() handler
   Line 34-35: Phone sanitization & conversion
-  Line 39-45: User lookup with agent join
+  Line 39-45: User lookup against the "user" table
   Line 47-50: 403 if user not found
   Line 53: OTP generation
   Line 56-62: OTP storage with expiry
