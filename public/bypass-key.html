@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bypass Login Key - Atap.solar</title>
+    <style>
+        body { font-family: system-ui, sans-serif; max-width: 520px; margin: 2rem auto; padding: 1rem; }
+        .card { border: 1px solid #ccc; padding: 1rem; border-radius: 8px; }
+        button { padding: 0.6rem 1rem; cursor: pointer; margin-right: 0.5rem; }
+        #key { font: 700 1.8rem ui-monospace, Consolas, monospace; letter-spacing: 0.05em; margin: 1rem 0; }
+        #status { color: #555; }
+    </style>
+</head>
+<body>
+    <h1>Bypass Login Key</h1>
+    <div class="card">
+        <p>For when WhatsApp codes are not arriving. On the login page: enter a mobile number, choose <b>Use a bypass key</b>, and type this key.</p>
+        <p><b>Anyone with the key can sign in as any registered number, admins included.</b> It lasts 24 hours. A new key replaces the old one.</p>
+        <button id="btn-create">Create 24-hour key</button>
+        <button id="btn-revoke">Turn off key</button>
+        <div id="key"></div>
+        <div id="status">Checking...</div>
+    </div>
+    <p><a href="/admin/dashboard">Back to admin</a></p>
+
+    <script>
+        const keyEl = document.getElementById('key');
+        const statusEl = document.getElementById('status');
+
+        async function call(method) {
+            const res = await fetch('/auth/bypass-key', { method });
+            const data = await res.json().catch(() => ({}));
+            if (res.status === 401 || res.status === 403) throw new Error('Sign in as an admin first.');
+            if (!res.ok) throw new Error(data.error || 'Request failed');
+            return data;
+        }
+
+        const until = (value) => new Date(value).toLocaleString();
+
+        async function run(action) {
+            try {
+                await action();
+            } catch (error) {
+                statusEl.textContent = error.message;
+            }
+        }
+
+        document.getElementById('btn-create').addEventListener('click', () => run(async () => {
+            const data = await call('POST');
+            keyEl.textContent = data.key;
+            statusEl.textContent = `Copy it now, it is shown only once. Works until ${until(data.expiresAt)}.`;
+        }));
+
+        document.getElementById('btn-revoke').addEventListener('click', () => run(async () => {
+            await call('DELETE');
+            keyEl.textContent = '';
+            statusEl.textContent = 'No key is active.';
+        }));
+
+        run(async () => {
+            const data = await call('GET');
+            statusEl.textContent = data.expiresAt ? `A key is active until ${until(data.expiresAt)}.` : 'No key is active.';
+        });
+    </script>
+</body>
+</html>

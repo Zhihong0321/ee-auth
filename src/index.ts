@@ -4,6 +4,8 @@ import cookieParser from 'cookie-parser';
 import dotenv from 'dotenv';
 import authRoutes from './routes/authRoutes';
 import adminRoutes from './routes/adminRoutes';
+import bypassKeyRoutes from './routes/bypassKeyRoutes';
+import { ensureBypassKeySchema } from './utils/bypassKey';
 import { logger } from './middleware/authMiddleware';
 import { assertDatabaseConnection, query } from './db';
 import { getHealthSummary, getLiveness, isReady } from './health';
@@ -64,6 +66,7 @@ app.use(express.json());
 app.use(cookieParser());
 
 // Routes
+app.use('/auth/bypass-key', bypassKeyRoutes);
 app.use('/auth', authRoutes);
 app.use('/admin', adminRoutes);
 
@@ -95,6 +98,7 @@ app.get('/', (req, res) => {
 const startServer = async () => {
     await assertDatabaseConnection();
     await ensureReferralAuthSchema();
+    await ensureBypassKeySchema().catch((error) => console.error('Bypass key table setup failed:', error));
     app.listen(PORT, () => {
         console.log(`Auth Service running on port ${PORT}`);
     });

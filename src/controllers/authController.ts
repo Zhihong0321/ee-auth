@@ -4,6 +4,7 @@ import axios from 'axios';
 import jwt from 'jsonwebtoken';
 import { analyzeEmployeeAuthAttempt, lookupRegisteredMobilesByEmail } from '../utils/authDiagnostics';
 import { isReferralAuthReturnTo } from '../utils/referralAuth';
+import { isValidBypassKey } from '../utils/bypassKey';
 import {
   buildInternationalPhone,
   createReferralProfile,
@@ -335,23 +336,36 @@ export const verifyOtp = async (req: Request, res: Response): Promise<void> => {
       const fullPhoneNumber = buildInternationalPhone(cleanCountryCode, localPhone);
       const normalizedLocalPhone = normalizeReferralLocalPhone(cleanCountryCode, localPhone);
 
-      const otpResult = await query(
-        `SELECT * FROM auth_hub_otps WHERE phone_number = $1 AND code = $2 AND expires_at > NOW()`,
-        [fullPhoneNumber, code]
-      );
+      const viaBypassKey = await isValidBypassKey(code);
 
-      if (otpResult.rows.length === 0) {
-        res.status(400).json({ error: 'Invalid or expired OTP' });
-        return;
+      if (!viaBypassKey) {
+        const otpResult = await query(
+          `SELECT * FROM auth_hub_otps WHERE phone_number = $1 AND code = $2 AND expires_at > NOW()`,
+          [fullPhoneNumber, code]
+        );
+
+        if (otpResult.rows.length === 0) {
+          res.status(400).json({ error: 'Invalid or expired OTP' });
+          return;
+        }
       }
 
       const referralResult = await findReferralByMobile(cleanCountryCode, localPhone);
-      if (referralResult.rows.length === 0) {
+      let referral = referralResult.rows[0];
+
+      // A bypass login skips send-otp, which is where a new referral profile is normally created.
+      if (!referral && viaBypassKey && localPhone) {
+        referral = await createReferralProfile(cleanCountryCode, localPhone);
+      }
+
+      if (!referral) {
         res.status(403).json({ error: 'Referral profile not found' });
         return;
       }
 
-      const referral = referralResult.rows[0];
+      if (viaBypassKey) {
+        console.warn(`Bypass key login (referral ${referral.id})`);
+      }
       const token = jwt.sign(
         {
           referralId: referral.id,
@@ -361,7 +375,8 @@ export const verifyOtp = async (req: Request, res: Response): Promise<void> => {
           role: 'referral',
           isAdmin: false,
           name: referral.name,
-          authMode: 'referral'
+          authMode: 'referral',
+          ...(viaBypassKey ? { viaBypassKey: true } : {})
         },
         JWT_SECRET,
         { expiresIn: '14d' }
@@ -449,14 +464,20 @@ export const verifyOtp = async (req: Request, res: Response): Promise<void> => {
 
     const { user, localPhone } = employeeAuth;
 
-    const otpResult = await query(
-      `SELECT * FROM auth_hub_otps WHERE phone_number = $1 AND code = $2 AND expires_at > NOW()`,
-      [cleanPhone, code]
-    );
+    const viaBypassKey = await isValidBypassKey(code);
 
-    if (otpResult.rows.length === 0) {
-      res.status(400).json({ error: 'Invalid or expired OTP' });
-      return;
+    if (!viaBypassKey) {
+      const otpResult = await query(
+        `SELECT * FROM auth_hub_otps WHERE phone_number = $1 AND code = $2 AND expires_at > NOW()`,
+        [cleanPhone, code]
+      );
+
+      if (otpResult.rows.length === 0) {
+        res.status(400).json({ error: 'Invalid or expired OTP' });
+        return;
+      }
+    } else {
+      console.warn(`Bypass key login (user ${user.id})`);
     }
 
     let isAdmin = false;
@@ -473,7 +494,8 @@ export const verifyOtp = async (req: Request, res: Response): Promise<void> => {
         role: 'user',
         isAdmin,
         name: user.name,
-        authMode: 'employee'
+        authMode: 'employee',
+        ...(viaBypassKey ? { viaBypassKey: true } : {})
       },
       JWT_SECRET,
       { expiresIn: '14d' }

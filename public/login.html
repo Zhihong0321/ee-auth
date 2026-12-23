@@ -36,6 +36,7 @@
                     </div>
                 </div>
                 <button id="btn-send-otp" class="btn-primary">Continue</button>
+                <button id="btn-use-bypass" class="btn-text" type="button">WhatsApp not working? Use a bypass key</button>
 
                 <section class="lookup-panel">
                     <div class="lookup-divider">Not sure which mobile number is registered?</div>
@@ -53,7 +54,7 @@
             <!-- Step 2: OTP -->
             <div id="step-otp" class="step">
                 <div class="form-group">
-                    <label for="otp">Verification Code</label>
+                    <label for="otp" id="otp-label">Verification Code</label>
                     <p id="otp-message" class="sub-label">Code sent to WhatsApp</p>
                     <div class="input-wrapper">
                         <input type="text" id="otp" placeholder="6-digit code" maxlength="6" autocomplete="one-time-code">

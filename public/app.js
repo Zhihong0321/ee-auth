@@ -10,6 +10,8 @@ const stepPhone = document.getElementById('step-phone');
 const stepOtp = document.getElementById('step-otp');
 const messageBox = document.getElementById('message-box');
 const otpMessage = document.getElementById('otp-message');
+const otpLabel = document.getElementById('otp-label');
+const btnUseBypass = document.getElementById('btn-use-bypass');
 const companyName = document.getElementById('company-name');
 const loginHeading = document.getElementById('login-heading');
 const loginSubtitle = document.getElementById('login-subtitle');
@@ -24,6 +26,7 @@ let currentPhone = '';
 let currentLocalPhone = '';
 let currentCountryCode = '';
 let authMode = 'employee';
+let usingBypassKey = false;
 const REQUEST_TIMEOUT_MS = 20000;
 
 const params = new URLSearchParams(window.location.search);
@@ -287,6 +290,35 @@ async function loadAuthContext() {
     }
 }
 
+function setCodeMode(bypass) {
+    usingBypassKey = bypass;
+    otpLabel.textContent = bypass ? 'Bypass Key' : 'Verification Code';
+    otpInput.placeholder = bypass ? 'XXXX-XXXX-XXXX' : '6-digit code';
+    otpInput.maxLength = bypass ? 20 : 6;
+    otpInput.autocomplete = bypass ? 'off' : 'one-time-code';
+    otpInput.value = '';
+}
+
+btnUseBypass.addEventListener('click', () => {
+    const phone = phoneInput.value.trim();
+    if (!/^\d+$/.test(phone)) {
+        showMessage('Please enter your mobile number first (numbers only).', 'error');
+        return;
+    }
+
+    hideMessage();
+    hideRegistrationOverview();
+    currentCountryCode = countryCodeSelect.value;
+    currentLocalPhone = phone;
+    currentPhone = `${currentCountryCode.replace(/\D/g, '')}${phone.replace(/^0+/, '')}`;
+
+    setCodeMode(true);
+    otpMessage.textContent = `Signing in as ${currentCountryCode}${phone}. Enter the bypass key from your admin.`;
+    stepPhone.classList.remove('active');
+    stepOtp.classList.add('active');
+    otpInput.focus();
+});
+
 btnSend.addEventListener('click', async () => {
     const phone = phoneInput.value.trim();
     if (!phone) {
@@ -326,6 +358,7 @@ btnSend.addEventListener('click', async () => {
             currentPhone = fullPhoneNumber;
             currentLocalPhone = phone;
             currentCountryCode = countryCode;
+            setCodeMode(false);
             otpMessage.textContent = `Code sent to ${countryCode}${phone}`;
             stepPhone.classList.remove('active');
             stepOtp.classList.add('active');
@@ -395,7 +428,7 @@ btnLookupMobile.addEventListener('click', async () => {
 btnVerify.addEventListener('click', async () => {
     const code = otpInput.value.trim();
     if (!code) {
-        showMessage('Please enter the 6-digit code.', 'error');
+        showMessage(usingBypassKey ? 'Please enter the bypass key.' : 'Please enter the 6-digit code.', 'error');
         return;
     }
 
@@ -431,6 +464,8 @@ btnVerify.addEventListener('click', async () => {
                     window.location.href = '/docs';
                 }
             }, 1000);
+        } else if (usingBypassKey && data.error === 'Invalid or expired OTP') {
+            showMessage('Invalid or expired bypass key.', 'error');
         } else {
             showApiMessage(data, res.status >= 500 ? formatSystemAlert(data.detail || data.error || 'Invalid code.') : 'Invalid code.', 'error');
         }
